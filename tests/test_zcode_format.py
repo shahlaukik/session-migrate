@@ -1,5 +1,6 @@
 import base64
 import json
+import shutil
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -15,73 +16,10 @@ OTHER_ID = "sess_374da49c-c1e8-42f4-9e78-3a526ff74cf3"
 TARGET_UUID = "0d2c4e6f-8aaa-4bbb-8ccc-4ddd4eee4fff"
 PNG_BYTES = b"\x89PNG\r\n\x1a\nsynthetic-zcode-image"
 PNG_URL = "data:image/png;base64," + base64.b64encode(PNG_BYTES).decode()
-
-_SCHEMA = """
-CREATE TABLE session (
-  id text primary key,
-  project_id text not null,
-  workspace_id text,
-  parent_id text,
-  slug text not null,
-  directory text not null,
-  path text,
-  title text not null,
-  version text not null,
-  share_url text,
-  summary_additions integer,
-  summary_deletions integer,
-  summary_files integer,
-  summary_diffs text,
-  revert text,
-  permission text,
-  time_created integer not null,
-  time_updated integer not null,
-  time_compacting integer,
-  time_archived integer,
-  task_type text not null default 'interactive',
-  title_source text not null default 'first_input'
-    check(title_source in ('default', 'first_input', 'generated', 'custom')),
-  title_message_id text,
-  time_title_updated integer,
-  trace_id text,
-  time_deleted integer,
-  last_outcome text,
-  owner_project_path text
-);
-CREATE TABLE message (
-  id text primary key,
-  session_id text not null references session(id) on delete cascade,
-  time_created integer not null,
-  time_updated integer not null,
-  data text not null,
-  sequence integer
-);
-CREATE TABLE part (
-  id text primary key,
-  message_id text not null references message(id) on delete cascade,
-  session_id text not null,
-  time_created integer not null,
-  time_updated integer not null,
-  data text not null,
-  sequence integer
-);
-CREATE TABLE schema_migration (
-  id text primary key,
-  checksum text,
-  app_version text,
-  time_applied integer
-);
-CREATE TABLE session_purge (
-  session_id text primary key,
-  root_id text,
-  operation_id text,
-  retained_artifacts text,
-  workspace_path text,
-  workspace_identity text,
-  state text,
-  owner_project_path text
-);
-"""
+_OFFICIAL_STORE = (
+    Path(__file__).resolve().parent
+    / "native_corpus/v1/sources/zcode/0.15.2/portable-rich/native/db.sqlite"
+)
 
 _TASKS_SCHEMA = """
 CREATE TABLE tasks (
@@ -121,20 +59,17 @@ CREATE TABLE tasks (
 
 
 def create_store(root: Path) -> Path:
-    """Build one initialized ``.zcode`` home matching the pinned 0.18.4 schema."""
+    """Build one initialized ``.zcode`` home matching the pinned official schema."""
 
     database = zcode.database_path(root)
     database.parent.mkdir(parents=True)
+    shutil.copyfile(_OFFICIAL_STORE, database)
     with sqlite3.connect(database) as db:
-        db.executescript(_SCHEMA)
-        db.executemany(
-            "INSERT INTO schema_migration(id, checksum, app_version, time_applied)"
-            " VALUES (?, ?, ?, 0)",
-            [
-                (migration_id, checksum, "0.18.4")
-                for migration_id, checksum in zcode.ZCODE_MIGRATIONS
-            ],
-        )
+        for (name,) in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name"
+        ).fetchall():
+            if name != "schema_migration":
+                db.execute(f'DELETE FROM "{name}"')
     tasks = zcode.tasks_index_path(root)
     tasks.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(tasks) as db:

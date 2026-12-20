@@ -235,6 +235,180 @@ _SESSION_TASK_TYPES = {
     "workflow_parent",
 }
 _SESSION_TITLE_SOURCES = {"default", "first_input", "generated", "custom"}
+# The official ZCode store keeps one expression index over a JSON payload.
+# Older SQLite builds treat ``json_extract`` as an unsafe schema function and
+# cannot read even ``sqlite_schema`` while ``trusted_schema=OFF``.  The adapter
+# therefore enables trust first for the metadata-only schema inventory, rejects
+# every schema unless the complete table/index/trigger set matches reviewed
+# official rows, and only then touches user objects.
+_OFFICIAL_JSON_EXPRESSION_INDEX = (
+    "index",
+    "dwf_event_artifact_idx",
+    "dwf_event",
+    "CREATE INDEX dwf_event_artifact_idx\n"
+    "        on dwf_event(run_id, json_extract(payload_json, '$.artifactId'), sequence)",
+)
+# SHA-256 digests of ``"\\0".join((type, name, tbl_name, sql))`` for every
+# reviewed official table, index, and trigger other than the JSON-expression
+# index pinned verbatim above.  Tables are pinned too so an attacker-planted
+# schema object can never ride on ``trusted_schema=ON``.  The final digest is
+# the fresh 0.18.4 ``schema_migration`` variant from the pinned CLI's
+# ``storage-migrate``.
+_OFFICIAL_SCHEMA_OBJECT_DIGESTS = frozenset(
+    line.strip()
+    for line in """
+    f9f28df20faae01f8ba5cce34f706378a34332e9f6ac7401ed1e595995373250
+    7573fe0842a2c8736c660642717851dab13f45e97a5b7518ceadcb648bccae85
+    cd0f9685060373969117e845c229201e393aabf5c51af53a7d4a3928141077ee
+    4e950df78f1a3e04f069b8f487becccded293b321435381cba6786823c1d6dcf
+    05585fa053cc712a376721e7ce951205f7f117dea810ffaa984d20bc5474a808
+    b0188606922d6a4e8ea8d01ba2f3ef7373a23e7509afce2e26ebb72dabf0b1ef
+    753c60423e783f69e13cca53a159ab7e61b173165163b2afb79df8d17a5ab97f
+    05ca393f155fff770fe61e2fb85f0b30318c1a2f4ad20b48922eb78bfb90b065
+    a47b6c41055615a472c5800aea78ed82a1bff7b4455a03443629394869761db4
+    6ce7da787813febede39145ffe96c646f1576df7473a504b27f6b27cf7aed0a9
+    7f620e6a1507775dc69bce86774310f38441c288f4e3c74fcf1a284f75defd1a
+    fc633392336ece34e378c03d730c41ce5fe4f16d0689a1d0fd3b8cba66a386e5
+    34d8f1fd9633534431829c5230b849acade444a4871671783a78f38988dc36e1
+    28e56d38c83279742ecfcabf43573adc957a9d0f69405881a723c33fd9e28a2a
+    645847d3bca0bc1d0abaa98199ba802cad313f0335d17b8a08fb0eb08845e232
+    9bdb9b242c35817b6aab3c8999e0edaa8982d47dc5e9b0ba9c31da7509a13a55
+    8d00ccdbc58a96cf0a95ecc64df75a61b86da0f2ab7c1f507bdbcd0f1e13d2c1
+    b4a175d15f8de4fe726686a2d63176e58dd4a11d86163a63c7ee13a1d5d52819
+    f3a2180653802a9e03c5fbd4f442fe7d8f39d299f658c70d4e13280b0305d474
+    e8b2ca3b08ee4aa1bc4b12a7ff3c70c06271bb94e08c86063da7837e77acab3b
+    4607618b40628ad363e8bf3ac0ec0fe5f5c442b3bce69ad70a1e4040ae0b7725
+    ce376e0259ab88f405e7ce6eb2198069597906cf4f11427608c4d15344e05571
+    d8f1af69b5221c02758bc8d70adb0b31c9f1ad2ee731ea1339ac35ff149522a9
+    685b33d1db872f0a1b9228f394c0d42188578ab66bc45a6238f5ffa258994e03
+    f7f39057489b5bc54b1d4270952ef7b76964d3a3310d5aed32edab1f0ee651fb
+    803070a32775dd66dea1991201a8dab4cfe61e6be7cc3441cee4d95794d3707b
+    51b67caf7ee9279957bf11611929fc79629eefa6a7df5adc615f03120b8ce372
+    ac48485dd008c2b4644fde4bd54178b314d3abecbf4bb363187e6937e984c6ae
+    49543d85b8fdbf86bc61ae0fe0ff4b90a2cd2bed30f3a0a42c1eb6a6ea6da936
+    4ca3ffaf4ec3202be01364680a2f05a02d6bc6cc55738e92e846093c633e5851
+    7cd191311d1e13080fdd9efa79bc956c3904205b53dff471b59433c7843b8060
+    d19179cf91e58eba86c9f99b263756463bd912c4c85c211816fd46d8e5761c4f
+    b57e23dff7bf7b5c50e4ace5f6a23ef8c6c0b585024ac9d08d6f6869eea82ae2
+    12637ca72a3acf584889d4308a7e928c6f494d6cbb6ccfcde007fcde8e354ab2
+    9c4bed608f8dbc9137d8401e14d1487898a1387d55ba82f19dacee20a9e3dd67
+    4267235fed6b3368ae9ba9d18ba92afcec81b0672107590696443a8ae66bb966
+    37baaff73939f11bcb7b1feec78830b9ef6995f0ffd835311898dc2837cdf68b
+    ccdadc9ec0a58df8a91168417c706bd039767704706269e88b11e442f6331ca7
+    467c587c040fb0df97afe28bd8b0af6ca9bad330afd3df4c5fff307e8b24380b
+    ee85e91da27e35e45f5fae4e6491d636e646210cfaa9eea6ca71979e60915f87
+    7e15f61ac243e35a16e4d418a32b3012fda4d6c8294e0406edff36d4a374036e
+    b782e163414d2f14920b327a86b29dba674c26255cdaa6f570435d62546d6d54
+    d9dc63519cce6a364ce6483f3a20c296a26347b0fac2b4aedd05e1063b37998d
+    109398a81b5b89a09bfb4a224dfaa47390352c3ae1371e105cce00ed07f9331d
+    09adbc9dd21b8f2f5df5227f123b0c54693db82551576794bede6a4d65ef2a5b
+    9699c6dc67c269b7597f5dca790b40a795cd579f79f26502419de2aebb94decd
+    1b7da7be0c0065d9cc0aaae126efabf5e7d7a34f1b688dc997a68e1623e5ed02
+    e28e6fe7e2b9004c783ddf47906d297c89db8b7cb1675d7397334f5b02b99027
+    8c9b8ad1a298a14de4a1e94fa1356a251dc83dc773a81155ff343d1550914e73
+    b29128290c9e61a0cfba7291183aa84b237380558a7957c401683fde2a59e2f0
+    16f4501117a7c0b65e3d7c253d2aa6497f46cdc6567e64f326e9585a2d0dbc99
+    e544b1d06e4d611eaee04b050b0b9f0fac8667ce007684da4b9a34e771a6dc17
+    b4d7103f0bd8716b778950be436a85039335ed5ca82973045c02d0822e5cb752
+    93a2bdb87c46748d8faf04acb8d79ca794e382199737a57010045449fe775df6
+    f1044e614f014864164066e60243d592a0f34a6d8137dfd78a69f743300d245f
+    52333985cdebeb9ea0fc19828a0ed59a4d3794b6c9ba25782c038f75eec1dfc1
+    08ce5656074fbc17b746409d862855466ba6da4501e8c6605db90e414b15aab9
+    474afb395c5a01778f210e53e698f4c8b7b148f70bf31ed625fcdf808c566b5f
+    b5c3545221439fd3d882d023981616914d05d6d583b1fa3ae5fecb03a5b278ab
+    d74ed3e195efc091cd906ed0c640b9c60c03739770f4b1bdf90d82c83d786430
+    a4772cda7d7f796fe4e797ff69f01a4ce0ef20280f6bc2ba9eca447ac0888d34
+    cbc4dd45d21f717ca7fb8213564a9e95a9fd36479c0eb0b467a3d31b597cc56d
+    341a51be8873a8c8cf40f8c4fd585010ed03103e1fa1ea7bd49d5805106bb0b8
+    381955626fcb615fcd4cff86abe5d2c3d88be5a211f881056efa6629e8b2ab0d
+    ca30337f2be22ce96fcc6c6d1a7223a379174d22301d2eb6bfc302234480e67f
+    cc29d447d240f931f2e2097218b8479ab94555d2a25bb73689017f561053190b
+    fe24547214d30f050eaf5bcae7873dc8a1b45b2e35121967b37be65c33998824
+    5148a8781deacc4ab3a72ad45d06f10ee02e9878f403eb08992f2e1d71f2cbdf
+    48fac8f638a5bd0fc620885ac14bb13b59e9d304504f7fb4123b0b2156b1db4e
+    d884bf4677cc7276d51a8b3199cd8a50588b8bdad666ce1a8050a3ad8b6aaa3f
+    bfec0ad1f761c7174c9884fe7e46cc482b890a04aebb5e8d02c44c990834c0ab
+    a98f560f77419a100324f88b52db762df45e2be78c89b1ac4b19d4aac61bf981
+    7078a2ebc780800c7992d7cdc847956467a39b62935b2e07d85d93a93193546e
+    e50dc0a770c8b4c32b75c1577645cc16f45f4f01a8f3df4e50c89818b17ecd27
+    acea1b4214b4e57876b708ce48f7d1882abc05dc9670f99c60acb1f241a6c5c6
+    0a1cf304aaf7a51007f42170086a62b4ab924adef694acfa728856f4d9ee304a
+    67cf675d3d771e08feb5b1af4342eedeff462ed40cb2067e5d71ce816e2079de
+    dece872d3308a5f4bb98947565d11eeaee6f30ac791bda8a396a548eba18bada
+    78949e8276a0636e01f8b37eadabf2e5232af6e9848734b7ef64c21524ea64f6
+    02e07c57196fefef6142970ab8c38d6f93d71039aa5dcde70465cd98e74fe8d4
+    d3f89646ff37d8993eea098b06dded5bea7418453b37e2b6bb0e655dfeb9315a
+    f68b47e205f61119b7c76f770413a8db23c4b4ff2b668392e2c22d7c91c7d19d
+    7b43ff5830fb1b2fdac61031c9f219f49459e2f5410da6556791330db5317b5b
+    92e3a211a608ea4d0274e947b1415fe1d830c532098294dbdc40ff834519c96d
+    68c9062c4df4eadecb50f6a87f0f45e95fde59647226e9fbb4f295bab51ca2f7
+    33d83a77f034a2561f8159ac4b9328dcee1ef98c321aed2d42ca71041c97be98
+    7c4978a19f8c31409a9363c3c3f996fc7df2c31101dc7977d4f2fd3b44dea409
+    89fb5c4725e7804e352c875ae30529578bc36a4fbf37be8bc96acdfe3aaab8b6
+    daf5caa85fb01fe81a777415f6b719e27a8a2ccea9c9f5597c1f03e1faaeba6a
+    c7ac391878f4c55c6f13b51fc837008d2b30915bbdc27428eba20aab515b8eff
+    87f26add71bb94bc88e6a5d2ceb9be1efdb7051b60bb22f19cd1a3dee5547a09
+    eea3a3d257dc2b783d238ca10a236aa7df014632db6b7e14410266b419e226e5
+    a7b88f86ae481bba6ac4c86f5feaf1742cd325fc05bd430eabfdd2ab61d68a41
+    24f1b705cc9d65aff50b03f3f05d8d984752af7dbca6d51bf977fe4b7e0e97de
+    61acdb90e4672a7212d2229ef9f19d2f030ea85346ad20df02166d4303208cc2
+    1b5a7d769677a385566e544034823fd6af8a4c0ad5c24ed487011d19de05292f
+    ddb902f93f1dc832bb878f2d92d8e8cc8e0ea8dcd132ef6064a65644f985afbd
+    dd56c4ec9bd58497c5744b0d896bd5b7601ec509e989947832546f226c5121c0
+    f092b2fbf8c3d0fc6aa9b99b73e3ed031d3d6605e185c76484ebe89b0dc62816
+    138ef178a94c014ca8bc3941668f4b4c15e1085e81c4f635c386999f6ac54cc2
+    e1ef85a255cb1d04be6db9d4d9fbec56e6dcbc9ab1fca0549f78e20f572b0dea
+    fe2e0e9c5cbac389b4a2d526d3eb861050ff5293b1a56b9b7f8ec9a8674b8b8b
+    3464ede29869701cb861192c1ec3df12331ab9eb4c4fcf2452568da9f4a2da97
+    1c220c245472e543fb75b77dd91c26dec5410d9518479f5470a12ea3bb57f2bf
+    89d668ff0482bb8de57a3b829fa0e21f68946fa8eccbcc5ea5a943c43a654758
+    97c7783f3eafc151aa7c6ecaf18ab7d06d01ca8b02b0c8290a4838daa74a19c8
+    4f5c8e5e8ff37400506a4f15c9496cb07cc996e37b5907502e557f8ed68f73f6
+    b78a502d86d4f4df6696a5e57f794429b29089f22445e1db826b06d7c0a90ba2
+    dff7ea9cbab98420fc695fe8fbdb74a50b718188e0f1115e5dd1e5a6988e852b
+    c5991869c97c5a8c51120a1b9321762f25dcf08a2b6ca9d8dbce5f84dbde8804
+    e33cb2f89313b02a1b824d6119fe06735d4bd513929892420040a49bb0c0cf3b
+    34cf98eb00edeb354b0b425ab05a0cf93bad1d0178c250f59bf2aad7dda08bd0
+    47e0ecc409e31b5a68980f104289eb0f98e7f343a3640715bc58216686163331
+    30b101481112d63b4b06700babb0a52c8077c25600a81b3c82e566cbe6d12eb1
+    f21e07e761299243e78bb02ebcbf56a31701ffefddcc5ee80451b85166639b8a
+    3cc6fa737ec470115192f7195f01a50734840804692249b7af302e25a47ee0e0
+    cda35f2b33210e7ffd125bdc61dfa5da4886287553084d086848a1a6864b2f30
+    23e1e0bd19d399a8a5b6909e15e41017acbc3b0becd3d4daf9309d7a3dd37d8f
+    bcf6f7ef52a8a5ed338b29a5774ed156dc41e824ce0ee9a54f2df301cf6e86f6
+    a6a901171b1056950019946fc7a9d26afc6fa5d2f15b063605b65c76c7b91adf
+    804e6e89f573cc111937c144105dad7aa94dd2fcf09b6f10782c9fc04351000d
+    6d2f6fd1423c3a63d066da6e0611977e327764999d372b83aaf7bec7c1248550
+    006a77467dd9ecaccc1ed55660c28b9b86fcae534e478f1ffb0116016c5bab2c
+    1499b885acd5a402798e120a3948ddc5e8f0d45278edbcb7ec385c0ab5c9a75a
+    e07bbfb21c02f5364dffabc6d92e6303ba38f0675496396be9cade8e8b3a45f8
+    5cfcc59903a021511fc83315c629b3211daa5aa43d01514a520f468e144ae4e3
+    0cac29f3eb893220a6012f7853766f524602f49a2ef7645d1d1a3fbdd0f89183
+    8bfa191eade7d9539ff76fa0c7bcc9dbf18a2d374c87cc6b3e180779499da3c6
+    997cf0cb21a89dddd9d7e518d3ad3b764749d7250cf8b2370d6d18a16b5dd2aa
+    3dc21b1560b4acf175b08ad819ce8145572b81be2b371c0ca0c5b89eaeb5368b
+    cdcb5de87ff77ea5089096da9196dc4e451054d2d2df17676f51db2a98c902dd
+    540e8156ef4be706175b3968ac4929fc0e54826178a46983963737cca9f7faea
+    92af586580aa2e4b012b342a22f99d0abe507e8def928a736c98440df5ed825e
+    37c35d39533bcf4be247038146880e09ec672af575b7ba3b2ba329e86dbe41ef
+    111c8faeb6a9302701fe60d30f22136a8462109fc7db20eecf59ce21bbaeb9ad
+    f68d41936bf5c971372bc47932e27a0ceffdde81cec948827ac6e3ee01b55761
+    e2f1432ae586081cd3ee43ee67b03f8f2e445ff87a2db47971ab503e3948508d
+    273c11e4275f2ecf5c53ed1e82843517346008ff1adb9408c191a6c21fb4075c
+    4dc5c783ccb3fbee4d439a1eec6f2e7082c3bb7be43801f8df3c31565f6faeb5
+    57436cbebaf4879daa10c7f62556917dbb6c37d9da3cddf04c02a1b8311b7f66
+    bbc1fa9a1b8cb5dfea7d46ef9cdeff5e7bd45e9fbbbdd29d1c157133c811f1d0
+    5bda38bde24dc409c27330c3d5f5a3cdfdebf56e931dce119d367e5dd4863999
+    532f39be4d58aab63586a2196e82551e869ba53fbb4f8dac1deb255e20ab855a
+    4492c95d8baaee41a95d12e21e0b87fe39ee387a946df6bd3da2e6a10f04943e
+    8df2cef721938b2f8802bb1e5053270939a9766c7e32ef948dc158d98ce8fc8c
+    d91ce8ababe71b1fa96911da07b3c5ab11e164f45b8c2b0892a99914dcf213dc
+    8c27035f107c254dcceb2570f68f564d1ec0829d1ce76e0b259c8d6fdfe503b7
+    91dbde37dd3439ad5f64da56018c9af71e420dad89962c61432729088f1320a0
+    b831f8af1170be1f4b454c84c2910bf078e55e48f3e0f8e2a109bb4d1762f422
+""".splitlines()
+    if line.strip()
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1373,8 +1547,8 @@ def _read_database(path: Path) -> Iterator[sqlite3.Connection]:
         raise SessionMigrateError("cannot open the ZCode session database") from exc
     try:
         db.execute("PRAGMA query_only=ON")
-        db.execute("PRAGMA trusted_schema=OFF")
         db.execute("BEGIN")
+        _authorize_trusted_schema(db)
         _validate_schema(db)
         yield db
     except sqlite3.Error as exc:
@@ -1443,6 +1617,41 @@ def _validate_database_file(path: Path, label: str = "session database") -> None
         raise SessionMigrateError("ZCode session database is not a regular non-symlink file")
     if info.st_size > MAX_DATABASE_BYTES:
         raise SessionMigrateError("ZCode session database exceeds the safety limit")
+
+
+def _authorize_trusted_schema(db: sqlite3.Connection) -> None:
+    """Allow only the pinned official schema before any user object is used.
+
+    Older SQLite cannot read ``sqlite_schema`` while ``trusted_schema=OFF``
+    because the official JSON-expression index uses ``json_extract``.  Trust is
+    therefore enabled first for the metadata-only inventory query; every row
+    is then checked before any user table, view, index, or trigger is accessed.
+    Automatic indexes carry no SQL, the one JSON-expression index is pinned
+    verbatim, and every table, index, or trigger must match a reviewed digest.
+    Views and any unknown object kind are rejected before trust can reach user
+    objects, so only the fully pinned official schema proceeds.
+    """
+
+    db.execute("PRAGMA trusted_schema=ON")
+    rows = db.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
+    ).fetchall()
+    for kind, name, table, sql in rows:
+        if kind == "index" and sql is None:
+            if not isinstance(name, str) or not name.startswith("sqlite_autoindex_"):
+                raise SessionMigrateError(
+                    "ZCode session database has an unrecognized schema object"
+                )
+            continue
+        if (kind, name, table, sql) == _OFFICIAL_JSON_EXPRESSION_INDEX:
+            continue
+        if kind not in {"table", "index", "trigger"} or not all(
+            isinstance(value, str) for value in (kind, name, table, sql)
+        ):
+            raise SessionMigrateError("ZCode session database has an unsupported schema object")
+        digest = hashlib.sha256("\0".join((kind, name, table, sql)).encode()).hexdigest()
+        if digest not in _OFFICIAL_SCHEMA_OBJECT_DIGESTS:
+            raise SessionMigrateError("ZCode session database schema does not match pinned build")
 
 
 def _validate_schema(db: sqlite3.Connection) -> None:
@@ -2031,10 +2240,10 @@ def _insert_session_rows(database: Path, parsed: ParsedZcodeBundle) -> None:
     except sqlite3.Error as exc:
         raise SessionMigrateError("cannot open the ZCode target database") from exc
     try:
-        db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA busy_timeout=30000")
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE")
+        _authorize_trusted_schema(db)
         _validate_schema(db)
         session = parsed.session
         if db.execute("SELECT 1 FROM session WHERE id = ?", (session["id"],)).fetchone():
@@ -2115,12 +2324,15 @@ def _delete_session_rows(database: Path, session_id: str) -> None:
     except sqlite3.Error as exc:
         raise SessionMigrateError("cannot open the ZCode target database") from exc
     try:
-        db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA busy_timeout=30000")
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("BEGIN IMMEDIATE")
+        _authorize_trusted_schema(db)
         db.execute("DELETE FROM session WHERE id = ?", (session_id,))
         db.commit()
+    except SessionMigrateError:
+        db.rollback()
+        raise
     except sqlite3.Error as exc:
         db.rollback()
         raise SessionMigrateError(

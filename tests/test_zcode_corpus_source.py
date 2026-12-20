@@ -7,9 +7,11 @@ and the adapter's own reader/writer contract, all of which run on Windows.
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 from pathlib import Path
 
+import pytest
 from native_corpus.loader import load_standalone_fixture
 from native_corpus.route_oracle import (
     assert_artifact_warning_contract,
@@ -23,6 +25,8 @@ from native_corpus.route_oracle import (
 )
 
 from session_migrate.conversion import ConversionOptions, convert_session
+from session_migrate.errors import SessionMigrateError
+from session_migrate.formats import zcode
 from session_migrate.model import EventKind, Role, TargetFormat
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -153,3 +157,49 @@ def test_zcode_fixture_modalities_are_truthfully_bounded(tmp_path: Path) -> None
     assert modalities["tool_result_image"].portable == "unsupported"
     session = parse_native_fixture(fixture, tmp_path / "materialized")
     assert all(event.role != Role.SYSTEM for event in session.events)
+
+
+def test_zcode_schema_guard_accepts_official_json_expression_index() -> None:
+    database = FIXTURE / "native/db.sqlite"
+    with zcode._read_database(database) as db:
+        assert db.execute("PRAGMA trusted_schema").fetchone() == (1,)
+        index = db.execute(
+            "SELECT type, name, tbl_name FROM sqlite_schema WHERE name = 'dwf_event_artifact_idx'"
+        ).fetchone()
+    assert index == ("index", "dwf_event_artifact_idx", "dwf_event")
+
+
+@pytest.mark.parametrize(
+    "ddl,message",
+    [
+        (
+            "DROP INDEX dwf_event_artifact_idx;"
+            " CREATE INDEX dwf_event_artifact_idx"
+            " ON dwf_event(run_id, json_extract(payload_json, '$.artifactId') || payload_json,"
+            " sequence)",
+            "schema does not match",
+        ),
+        (
+            "CREATE INDEX attacker_artifact_idx"
+            " ON dwf_event(json_extract(payload_json, '$.artifactId'))",
+            "schema does not match",
+        ),
+        (
+            "CREATE TABLE attacker_table ("
+            "payload TEXT CHECK (json_extract(payload, '$.kind') IS NOT NULL))",
+            "schema does not match",
+        ),
+        (
+            "CREATE VIEW attacker_view AS"
+            " SELECT json_extract(payload_json, '$.artifactId') AS artifact FROM dwf_event",
+            "unsupported schema object",
+        ),
+    ],
+)
+def test_zcode_schema_guard_rejects_tampered_schema(tmp_path: Path, ddl: str, message: str) -> None:
+    database = tmp_path / "db.sqlite"
+    shutil.copyfile(FIXTURE / "native/db.sqlite", database)
+    with sqlite3.connect(database) as db:
+        db.executescript(ddl)
+    with pytest.raises(SessionMigrateError, match=message), zcode._read_database(database):
+        pass
