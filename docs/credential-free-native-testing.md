@@ -103,6 +103,24 @@ and the desktop AppImage needs a display, so the installer builds the pinned
 `@zcode/cli` workspace from source and runs
 `node apps/zcode-cli/packages/cli/dist/zcode.cjs`.
 
+The installer verifies the pinned source archive digest, then downloads the
+official standalone Linux x64 pnpm 10.33.2 binary and verifies its digest
+before executing it. It builds the CLI with:
+
+```bash
+pnpm install --filter '@zcode/cli...' --frozen-lockfile --ignore-scripts
+pnpm --filter '@zcode/cli...' build
+```
+
+Dependency installation is locked to the verified archive's lockfile, and
+dependency lifecycle scripts are disabled; only the explicit workspace build
+scripts run. The `native-clients` job checks out with
+`persist-credentials: false`, so the checkout token is not stored in git
+configuration before any client install or build. The installer checks that
+`node <cli> --version` reports `0.18.4`.
+
+The build is not offline, and no fixed `zcode.cjs` bundle digest is verified.
+
 The gate runs `node <cli> storage-migrate` against an isolated scratch home.
 This is the desktop app's own database-startup validation: it opens the SQLite
 session store and runs the official migration runner with per-migration

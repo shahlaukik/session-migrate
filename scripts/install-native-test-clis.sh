@@ -222,13 +222,18 @@ if want zcode; then
     "$zcode_archive"
   mkdir -p "$native_root/zcode"
   tar -xzf "$zcode_archive" --strip-components=1 -C "$native_root/zcode"
-  # Node.js and npm come from the workflow's setup-node step; corepack is not
-  # present, so install the pinned pnpm before building the pinned CLI source.
-  npm install --global pnpm@10.33.2
+  # Node.js comes from the workflow's setup-node step; corepack is not present,
+  # so download the pinned official standalone pnpm before building the pinned
+  # CLI source. Require the archive's frozen lockfile and skip dependency
+  # lifecycle scripts; the explicit workspace build and CLI smoke check still run.
+  zcode_pnpm="$native_root/zcode-pnpm/pnpm"
+  download 'https://github.com/pnpm/pnpm/releases/download/v10.33.2/pnpm-linuxstatic-x64' \
+    a47be715939bafa420fbdc5e34f7f9d8292c032402162c89ccb611e944e526d6 \
+    "$zcode_pnpm"
   (
     cd "$native_root/zcode"
-    pnpm install --filter '@zcode/cli...'
-    pnpm --filter '@zcode/cli...' build
+    "$zcode_pnpm" install --filter '@zcode/cli...' --frozen-lockfile --ignore-scripts
+    "$zcode_pnpm" --filter '@zcode/cli...' build
   )
   zcode_bin="$native_root/zcode/apps/zcode-cli/packages/cli/dist/zcode.cjs"
   if [[ "$(node "$zcode_bin" --version)" != '0.18.4' ]]; then

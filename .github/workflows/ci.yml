@@ -63,6 +63,8 @@ jobs:
             node-version: 24.14.0
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node-version || '22.13.0' }}
