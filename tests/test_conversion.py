@@ -1728,7 +1728,7 @@ def test_opencode_oversized_document_is_counted_and_omitted(
         ),
     )
 
-    assert artifact.dropped == {"context:document": 1}
+    assert artifact.dropped == {"context": 1}
     value = json.loads(artifact.native_bytes)
     assert [part["type"] for part in value["messages"][0]["parts"]] == ["text"]
     opencode.validate_native_bytes(artifact.native_bytes, artifact.session_id)
@@ -1788,7 +1788,7 @@ def test_opencode_unportable_document_context_is_counted(
         ),
     )
 
-    assert artifact.dropped == {"context:document": 1}
+    assert artifact.dropped == {"context": 1}
     value = json.loads(artifact.native_bytes)
     assert [part["type"] for part in value["messages"][0]["parts"]] == ["text"]
     opencode.validate_native_bytes(artifact.native_bytes, artifact.session_id)

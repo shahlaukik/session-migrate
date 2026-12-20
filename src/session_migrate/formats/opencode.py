@@ -408,7 +408,7 @@ def serialize(
             and event.payload.get("block_type") == "document"
             and event.role == Role.USER
         ):
-            part = _document_part(event.payload, dropped, "context:document")
+            part = _document_part(event.payload, dropped, "context")
             if part:
                 portable_boundary += 1
                 queue_part(event, Role.USER, part)
