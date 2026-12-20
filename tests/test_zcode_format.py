@@ -953,6 +953,271 @@ def test_zcode_writer_generates_missing_ids_and_counts_orphans(tmp_path: Path) -
     assert tool_part["data"]["callID"].startswith("call_session_migrate_")
     assert tool_part["data"]["tool"] == "unknown_tool"
     assert tool_part["data"]["state"]["status"] == "running"
+    assert tool_part["data"]["state"]["metadata"] == {"session_migrate_call_index": 2}
+
+
+def _session_with_events(tmp_path: Path, events: tuple[Event, ...]) -> Session:
+    return Session(
+        source_format=AgentFormat.CLAUDE,
+        source_path=tmp_path / "source.jsonl",
+        source_sha256="0" * 64,
+        session_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        cwd=tmp_path,
+        started_at="2026-08-30T12:00:00Z",
+        cli_version="2.1.209",
+        model="fixture-model",
+        title="Synthetic ZCode write",
+        events=events,
+        raw_record_count=len(events),
+        model_provider="anthropic",
+    )
+
+
+def _context_loss_session(tmp_path: Path, payload: dict[str, object]) -> Session:
+    return _session_with_events(
+        tmp_path,
+        (
+            Event(
+                EventKind.MESSAGE,
+                Provenance(0, "user"),
+                role=Role.USER,
+                text="ZCODE_CONTEXT_USER",
+                timestamp="2026-08-30T12:00:00Z",
+            ),
+            Event(
+                EventKind.CONTEXT,
+                Provenance(0, "user", block_index=1),
+                role=Role.USER,
+                timestamp="2026-08-30T12:00:01Z",
+                payload=payload,
+            ),
+        ),
+    )
+
+
+def test_zcode_writer_counts_rejected_context_by_importability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document = _context_loss_session(
+        tmp_path,
+        {
+            "block_type": "document",
+            "name": "note.pdf",
+            "mime": "application/pdf",
+            "data": "AA==",
+        },
+    )
+    _, dropped = zcode.serialize(document, session_id=TARGET_UUID, cwd=tmp_path)
+    assert dropped == {"context": 1}
+
+    invalid_image = _context_loss_session(
+        tmp_path, {"block_type": "image", "image_url": "data:image/png;base64,%%%="}
+    )
+    _, dropped = zcode.serialize(invalid_image, session_id=TARGET_UUID, cwd=tmp_path)
+    assert dropped == {"context:image": 1}
+
+    monkeypatch.setattr(zcode, "MAX_IMAGE_BYTES", 1)
+    oversized = _context_loss_session(tmp_path, {"block_type": "image", "image_url": PNG_URL})
+    _, dropped = zcode.serialize(oversized, session_id=TARGET_UUID, cwd=tmp_path)
+    assert dropped == {"context:image_oversized": 1}
+
+
+def _tool_order_session(
+    tmp_path: Path,
+    tool_events: tuple[tuple[str, str, str], ...],
+) -> Session:
+    events: list[Event] = [
+        Event(
+            EventKind.MESSAGE,
+            Provenance(0, "user"),
+            role=Role.USER,
+            text="ZCODE_TOOL_ORDER_USER",
+            timestamp="2026-08-30T12:00:00.000Z",
+        )
+    ]
+    for index, (kind, call_id, timestamp) in enumerate(tool_events, start=1):
+        if kind == "call":
+            events.append(
+                Event(
+                    EventKind.TOOL_CALL,
+                    Provenance(index, "assistant"),
+                    role=Role.ASSISTANT,
+                    timestamp=timestamp,
+                    tool_name="read_file",
+                    tool_call_id=call_id,
+                    payload={"input": {"path": f"{call_id}.txt"}},
+                )
+            )
+        else:
+            events.append(
+                Event(
+                    EventKind.TOOL_RESULT,
+                    Provenance(index, "tool"),
+                    role=Role.TOOL,
+                    text=f"ZCODE_RESULT_{call_id}",
+                    timestamp=timestamp,
+                    tool_call_id=call_id,
+                    payload={"is_error": False},
+                )
+            )
+    return _session_with_events(tmp_path, tuple(events))
+
+
+@pytest.mark.parametrize(
+    "tool_events,expected",
+    [
+        (
+            (
+                ("call", "call0", "2026-08-30T12:00:01.000Z"),
+                ("call", "call1", "2026-08-30T12:00:01.000Z"),
+                ("result", "call0", "2026-08-30T12:00:02.000Z"),
+                ("result", "call1", "2026-08-30T12:00:02.000Z"),
+            ),
+            (
+                (EventKind.TOOL_CALL, "call0"),
+                (EventKind.TOOL_CALL, "call1"),
+                (EventKind.TOOL_RESULT, "call0"),
+                (EventKind.TOOL_RESULT, "call1"),
+            ),
+        ),
+        (
+            (
+                ("call", "call0", "2026-08-30T12:00:01.000Z"),
+                ("result", "call0", "2026-08-30T12:00:02.000Z"),
+                ("call", "call1", "2026-08-30T12:00:03.000Z"),
+                ("result", "call1", "2026-08-30T12:00:04.000Z"),
+            ),
+            (
+                (EventKind.TOOL_CALL, "call0"),
+                (EventKind.TOOL_RESULT, "call0"),
+                (EventKind.TOOL_CALL, "call1"),
+                (EventKind.TOOL_RESULT, "call1"),
+            ),
+        ),
+        (
+            (
+                ("call", "call0", "2026-08-30T12:00:01.000Z"),
+                ("result", "call0", "2026-08-30T12:00:01.000Z"),
+                ("call", "call1", "2026-08-30T12:00:01.000Z"),
+                ("result", "call1", "2026-08-30T12:00:01.000Z"),
+            ),
+            (
+                (EventKind.TOOL_CALL, "call0"),
+                (EventKind.TOOL_RESULT, "call0"),
+                (EventKind.TOOL_CALL, "call1"),
+                (EventKind.TOOL_RESULT, "call1"),
+            ),
+        ),
+        (
+            (
+                ("call", "call0", "2026-08-30T12:00:01.000Z"),
+                ("call", "call1", "2026-08-30T12:00:01.000Z"),
+                ("result", "call0", "2026-08-30T12:00:01.000Z"),
+                ("result", "call1", "2026-08-30T12:00:01.000Z"),
+            ),
+            (
+                (EventKind.TOOL_CALL, "call0"),
+                (EventKind.TOOL_CALL, "call1"),
+                (EventKind.TOOL_RESULT, "call0"),
+                (EventKind.TOOL_RESULT, "call1"),
+            ),
+        ),
+    ],
+)
+def test_zcode_round_trip_preserves_tool_event_order(
+    tmp_path: Path,
+    tool_events: tuple[tuple[str, str, str], ...],
+    expected: tuple[tuple[EventKind, str], ...],
+) -> None:
+    session = _tool_order_session(tmp_path, tool_events)
+    data, dropped = zcode.serialize(session, session_id=TARGET_UUID, cwd=tmp_path)
+    assert dropped == {}
+    home = create_store(tmp_path / "zcode-home")
+    session_id = zcode.native_session_id(TARGET_UUID)
+    database = zcode.install_native_bytes(data, home, session_id)
+    parsed = zcode.parse_session(database, session_id)
+
+    observed = tuple(
+        (event.kind, event.tool_call_id)
+        for event in parsed.events
+        if event.kind in {EventKind.TOOL_CALL, EventKind.TOOL_RESULT}
+    )
+    assert observed == expected
+
+
+@pytest.mark.parametrize("mutation", ["missing", "mixed", "duplicate", "invalid", "oversized"])
+def test_zcode_reader_falls_back_when_source_order_hints_are_unusable(
+    tmp_path: Path, mutation: str
+) -> None:
+    timestamp = "2026-08-30T12:00:01.000Z"
+    source = _tool_order_session(
+        tmp_path,
+        (
+            ("call", "call0", timestamp),
+            ("call", "call1", timestamp),
+            ("result", "call0", timestamp),
+            ("result", "call1", timestamp),
+        ),
+    )
+    data, dropped = zcode.serialize(source, session_id=TARGET_UUID, cwd=tmp_path)
+    assert dropped == {}
+    home = create_store(tmp_path / "zcode-home")
+    session_id = zcode.native_session_id(TARGET_UUID)
+    database = zcode.install_native_bytes(data, home, session_id)
+    with sqlite3.connect(database) as db:
+        rows = db.execute(
+            "SELECT id, data FROM part WHERE session_id = ? ORDER BY message_id, sequence, id",
+            (session_id,),
+        ).fetchall()
+        tool_parts = [
+            (part_id, payload)
+            for part_id, raw in rows
+            if (payload := json.loads(raw)).get("type") == "tool"
+        ]
+        assert len(tool_parts) == 2
+        assert tool_parts[0][1]["state"]["metadata"] == {
+            "session_migrate_call_index": 1,
+            "session_migrate_result_index": 3,
+        }
+        assert tool_parts[1][1]["state"]["metadata"] == {
+            "session_migrate_call_index": 2,
+            "session_migrate_result_index": 4,
+        }
+        if mutation == "missing":
+            for _part_id, payload in tool_parts:
+                payload["state"].pop("metadata", None)
+        elif mutation == "mixed":
+            tool_parts[1][1]["state"]["metadata"].pop("session_migrate_result_index")
+        elif mutation == "duplicate":
+            tool_parts[1][1]["state"]["metadata"]["session_migrate_call_index"] = 1
+        elif mutation == "invalid":
+            tool_parts[1][1]["state"]["metadata"]["session_migrate_result_index"] = -1
+        else:
+            tool_parts[1][1]["state"]["metadata"]["session_migrate_result_index"] = (
+                zcode.MAX_NATIVE_MESSAGES + zcode.MAX_NATIVE_PARTS + 1
+            )
+        for part_id, payload in tool_parts:
+            db.execute(
+                "UPDATE part SET data = ? WHERE id = ?",
+                (json.dumps(payload), part_id),
+            )
+    parsed = zcode.parse_session(database, session_id)
+    observed = tuple(
+        (event.kind, event.tool_call_id)
+        for event in parsed.events
+        if event.kind in {EventKind.TOOL_CALL, EventKind.TOOL_RESULT}
+    )
+    assert observed == (
+        (EventKind.TOOL_CALL, "call0"),
+        (EventKind.TOOL_RESULT, "call0"),
+        (EventKind.TOOL_CALL, "call1"),
+        (EventKind.TOOL_RESULT, "call1"),
+    )
+    assert all(
+        "session_migrate_call_index" not in event.payload
+        and "session_migrate_result_index" not in event.payload
+        for event in parsed.events
+    )
 
 
 def _native_user_attachment_message(

@@ -154,6 +154,9 @@ MAX_ATTACHMENT_BYTES = 1024 * 1024
 MAX_JSON_DEPTH = 96
 MAX_JSON_NODES = 1_000_000
 MAX_SEARCHABLE_BYTES = 20_000
+_TOOL_CALL_INDEX_KEY = "session_migrate_call_index"
+_TOOL_RESULT_INDEX_KEY = "session_migrate_result_index"
+_MAX_TOOL_SOURCE_INDEX = MAX_NATIVE_MESSAGES + MAX_NATIVE_PARTS
 
 _ZCODE_SESSION_ID = re.compile(r"sess_[A-Za-z0-9._-]{1,192}")
 _PROJECT_SLUG = re.compile(r"[^a-z0-9._-]+")
@@ -476,7 +479,7 @@ def serialize(
     def trailing_assistant() -> dict[str, Any] | None:
         return messages[-1] if messages and messages[-1]["data"]["role"] == "assistant" else None
 
-    for event in session.events:
+    for source_event_index, event in enumerate(session.events):
         if (
             event.kind == EventKind.MESSAGE
             and event.text
@@ -498,8 +501,11 @@ def serialize(
             continue
 
         if event.kind == EventKind.CONTEXT and event.role == Role.USER:
+            if event.payload.get("block_type") != "image":
+                dropped["context"] += 1
+                continue
             image = portable_data_image(event.payload.get("image_url"))
-            if event.payload.get("block_type") != "image" or image is None:
+            if image is None:
                 dropped["context:image"] += 1
                 continue
             media_type, encoded = image
@@ -542,7 +548,7 @@ def serialize(
                 "status": "running",
                 "input": arguments,
                 "title": tool_name,
-                "metadata": {},
+                "metadata": {_TOOL_CALL_INDEX_KEY: source_event_index},
                 # Tool times must live inside state.time; the app-server
                 # session reader fails on parts that carry them elsewhere.
                 "time": {"start": call_ms, "end": call_ms},
@@ -574,6 +580,7 @@ def serialize(
                     if not isinstance(block, dict) or block.get("type") != "text"
                 )
             state["time"]["end"] = ordered_message_ms(event.timestamp)
+            state["metadata"][_TOOL_RESULT_INDEX_KEY] = source_event_index
             if event.payload.get("is_error") is True:
                 state["status"] = "error"
                 state.pop("title", None)
@@ -849,10 +856,30 @@ def parse_session(path: Path, session_id: str | None = None) -> Session:
             part_data.get("type") == "compaction" for _pid, _seq, part_data in parts
         )
         compaction_emitted = False
+        pending_tool_events: list[_PendingToolEvent] = []
         for part_index, (_part_id, _sequence, part_data) in enumerate(parts):
             part_provenance = Provenance(record_index, f"message:{role}", message_id, part_index)
             part_type = string(part_data.get("type"))
             part_timestamp = _part_timestamp(part_data, timestamp)
+            if part_type == "tool" and role == "assistant":
+                call_source_index, result_source_index = _tool_part_source_indices(part_data)
+                for event_index, tool_event in enumerate(
+                    _tool_part_events(part_data, part_provenance, part_timestamp)
+                ):
+                    if tool_event.kind == EventKind.TOOL_RESULT:
+                        source_index = result_source_index
+                    else:
+                        source_index = call_source_index
+                    pending_tool_events.append(
+                        _PendingToolEvent(
+                            tool_event,
+                            part_index,
+                            event_index,
+                            source_index,
+                        )
+                    )
+                continue
+            _append_ordered_tool_events(events, pending_tool_events)
             if part_type == "text":
                 if has_compaction:
                     continue
@@ -883,8 +910,6 @@ def parse_session(path: Path, session_id: str | None = None) -> Session:
                         payload=_reasoning_payload(part_data),
                     )
                 )
-            elif part_type == "tool" and role == "assistant":
-                events.extend(_tool_part_events(part_data, part_provenance, part_timestamp))
             elif part_type == "file" and role == "user":
                 events.extend(
                     _file_part_events(
@@ -923,6 +948,7 @@ def parse_session(path: Path, session_id: str | None = None) -> Session:
                         f"zcode_{part_type or 'unknown'}_part",
                     )
                 )
+        _append_ordered_tool_events(events, pending_tool_events)
         if not parts and not has_compaction:
             if message_data.get("summary") is not None:
                 events.append(_opaque_event(provenance, timestamp, "zcode_summary_only_message"))
@@ -1639,6 +1665,77 @@ def _compaction_text(
     if isinstance(summary, dict):
         return string(summary.get("body"))
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingToolEvent:
+    event: Event
+    part_index: int
+    event_index: int
+    source_index: int | None
+
+
+def _tool_part_source_indices(part_data: dict[str, Any]) -> tuple[int | None, int | None]:
+    state = part_data.get("state")
+    metadata = state.get("metadata") if isinstance(state, dict) else None
+    if not isinstance(metadata, dict):
+        return None, None
+    return (
+        _bounded_tool_source_index(metadata.get(_TOOL_CALL_INDEX_KEY)),
+        _bounded_tool_source_index(metadata.get(_TOOL_RESULT_INDEX_KEY)),
+    )
+
+
+def _bounded_tool_source_index(value: Any) -> int | None:
+    if not _non_negative_int(value) or value > _MAX_TOOL_SOURCE_INDEX:
+        return None
+    return value
+
+
+def _tool_event_order_key(event: Event, part_index: int, event_index: int) -> tuple[int, int, int]:
+    """Order reconstructed tool events by native times and stable part positions.
+
+    Ties keep the native part and sub-event order instead of inventing a
+    call-before-result reorder when timestamps are identical.
+    """
+
+    return (_epoch_ms(event.timestamp), part_index, event_index)
+
+
+def _append_ordered_tool_events(
+    events: list[Event],
+    pending: list[_PendingToolEvent],
+) -> None:
+    """Order one contiguous assistant tool run without mixing ordering sources.
+
+    Writer-emitted source indices are used only when every pending event has a
+    valid index and the call/result source indices are unique.  An opaque
+    running/status event borrows its call's index and sorts at its stable
+    subevent position.  Otherwise the whole run falls back to timestamp and
+    native part order.
+    """
+
+    if not pending:
+        return
+    source_events = [item for item in pending if item.event.kind != EventKind.OPAQUE]
+    hints_valid = all(item.source_index is not None for item in pending)
+    if hints_valid:
+        source_indices = [item.source_index for item in source_events]
+        hints_valid = len(source_indices) == len(set(source_indices))
+    if hints_valid:
+        pending.sort(
+            key=lambda item: (
+                item.source_index if item.source_index is not None else 0,
+                item.event_index,
+                item.part_index,
+            )
+        )
+    else:
+        pending.sort(
+            key=lambda item: _tool_event_order_key(item.event, item.part_index, item.event_index)
+        )
+    events.extend(item.event for item in pending)
+    pending.clear()
 
 
 def _tool_part_events(
